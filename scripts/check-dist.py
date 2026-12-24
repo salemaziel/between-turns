@@ -40,13 +40,21 @@ for coll in ("essays", "journal"):
 
 if live == 0: errs.append("no post pages were built")
 
+def src_slugs(coll):
+    return {f.stem for f in (ROOT / "src/content" / coll).glob("*.md")}
+SRC = {"essays": src_slugs("essays"), "journal": src_slugs("journal")}
+for coll in SRC:
+    built = {d.name for d in (DIST / coll).glob("*/") if (d / "index.html").exists()}
+    if built != SRC[coll]: errs.append(f"{coll}: built pages differ from source posts (missing {sorted(SRC[coll]-built)}, extra {sorted(built-SRC[coll])})")
 for feed in ("all", "essays", "journal"):
     f = DIST / "rss" / f"{feed}.xml"
     if not f.exists(): errs.append(f"rss/{feed}.xml missing"); continue
-    try: n = len(ET.parse(f).getroot().findall("./channel/item"))
+    try: items = ET.parse(f).getroot().findall("./channel/item")
     except ET.ParseError as e: errs.append(f"rss/{feed}.xml unparsable: {e}"); continue
-    want = live if feed == "all" else len(list((DIST / feed).glob("*/index.html")))
-    if n != want: errs.append(f"rss/{feed}.xml has {n} items, expected {want}")
+    got = {i.findtext("link", "").rstrip("/") for i in items}
+    colls = ("essays", "journal") if feed == "all" else (feed,)
+    want = {f"{SITE}/{c}/{s}" for c in colls for s in SRC[c]}
+    if got != want: errs.append(f"rss/{feed}.xml URL set differs from source (missing {len(want-got)}, extra {len(got-want)})")
 
 for e in errs: print("FAIL", e)
 print(f"OK: dist checked ({live} post pages, 3 feeds)" if not errs else f"FAILED: {len(errs)} problem(s)")

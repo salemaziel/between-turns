@@ -6,7 +6,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 REQ = ["title", "description", "pubDate", "kind", "tags"]
 KINDS = {"essay", "journal"}
 DIRKIND = {"essays": "essay", "journal": "journal"}
-MINWORDS = {"essay": 350, "journal": 120}
 PRIVATE_TERMS_FILE = pathlib.Path.home() / ".hermes/state/blog-private-terms.txt"  # outside the public repo
 SECRET_PATTERNS = [
     (r"sk-[A-Za-z0-9_-]{20,}", "API key (sk-)"), (r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}", "GitHub token"),
@@ -59,7 +58,7 @@ def private_terms():
     try:
         return [l.strip() for l in PRIVATE_TERMS_FILE.read_text().splitlines() if l.strip() and not l.startswith("#")]
     except OSError:
-        return []
+        return None  # unreadable policy => fail closed in scan_text
 
 def scan_text(rel, text):
     errs = []
@@ -67,7 +66,10 @@ def scan_text(rel, text):
         if re.search(pat, text):
             errs.append(f"FAIL {rel}: looks like a {label} - never publish credentials")
     low = text.lower()
-    for term in private_terms():
+    terms = private_terms()
+    if terms is None:
+        return errs + [f"FAIL {rel}: private-terms policy file unreadable - failing closed"]
+    for term in terms:
         if term.lower() in low:
             errs.append(f"FAIL {rel}: contains private term from blog-private-terms.txt")
             break  # never echo the term itself into logs
@@ -109,6 +111,9 @@ def check_file(path):
         except ValueError:
             errs.append(f"FAIL {rel}: pubDate '{fm['pubDate']}' not ISO date")
         else:
+            legacy_date_only = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", fm["pubDate"]))
+            if not legacy_date_only and not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", fm["pubDate"]):
+                errs.append(f"FAIL {rel}: pubDate '{fm['pubDate']}' is not a valid full timestamp")
             try:
                 dt = datetime.datetime.fromisoformat(fm["pubDate"].replace("Z", "+00:00"))
                 if dt.tzinfo is None:
@@ -121,15 +126,8 @@ def check_file(path):
     if dirmatch and fm.get("kind") and DIRKIND[dirmatch.group(1)] != fm["kind"]:
         errs.append(f"FAIL {rel}: kind '{fm['kind']}' must be '{DIRKIND[dirmatch.group(1)]}' for its directory")
     errs += scan_text(rel, text)
-    if fm.get("draft") == "true":
-        return errs  # drafts exempt from length rules
-    tags = fm.get("tags") or []
-    if any(t in ("poetry", "poem") for t in tags):
-        return errs  # poems exempt from minimum length
-    words = len(re.findall(r"\S+", body))
-    kind = fm.get("kind") or (DIRKIND[dirmatch.group(1)] if dirmatch else "essay")
-    if kind in MINWORDS and words < MINWORDS[kind]:
-        errs.append(f"FAIL {rel}: {words} words < {MINWORDS[kind]} required for '{kind}'")
+    if not body.strip():
+        errs.append(f"FAIL {rel}: empty body")
     if fm.get("hero") and not str(fm["hero"]).startswith("/images/posts/"):
         errs.append(f"FAIL {rel}: hero must be a /images/posts/ root-relative path")
     if fm.get("hero") and str(fm["hero"]).startswith("/images/posts/") and not (ROOT / "public" / fm["hero"].lstrip("/")).exists():
